@@ -1,0 +1,75 @@
+name: Update data and deploy site
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 11 * * *" # daily at 11:00 UTC (6-7am US Eastern), after the night's games
+  workflow_dispatch: # lets you run it by hand from the Actions tab
+
+permissions:
+  contents: write # commit refreshed data back to the repo
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Fetch latest stats
+        if: github.event_name != 'push'
+        # NBA.com sometimes blocks cloud servers. If it does, keep the
+        # data already in the repo and still deploy the site.
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          pip install -r requirements.txt
+          python pipeline/fetch_player_stats.py
+
+      - name: Commit refreshed data
+        if: github.event_name != 'push'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/
+          git diff --cached --quiet || (git commit -m "Update stats data" && git push)
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build site
+        working-directory: web
+        env:
+          NEXT_BASE_PATH: /${{ github.event.repository.name }}
+        run: |
+          npm ci
+          npm run build
+
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: web/out
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
